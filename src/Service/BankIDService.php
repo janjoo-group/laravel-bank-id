@@ -3,8 +3,7 @@
 namespace Jgroup\BankID\Service;
 
 use Carbon\Carbon;
-use GuzzleHttp\Exception\BadResponseException;
-use Illuminate\Contracts\Session\Session;
+use Jgroup\BankID\Client\AnimatedQrCode;
 use Jgroup\BankID\RpApi\Models\AuthRequest;
 use Jgroup\BankID\RpApi\Models\CancelRequest;
 use Jgroup\BankID\RpApi\Models\CollectRequest;
@@ -24,25 +23,15 @@ class BankIDService
 {
     public const LOG_CHANNEL_COMPLETIONS = 'bankid-completions';
 
-    protected RpApi $rpApi;
-
-    protected Session $session;
-
-    protected LoggerInterface $logger;
-
-    protected string $sessionKey;
-
+    /**
+     * @param  LoggerInterface|null  $completionLogger  receives completed transactions, which
+     *                                                  contain personal data; null disables it
+     */
     public function __construct(
-        RpApi $rpApi,
-        Session $session,
-        LoggerInterface $logger,
-        string $sessionKey = 'bankid_transaction'
-    ) {
-        $this->rpApi = $rpApi;
-        $this->session = $session;
-        $this->logger = $logger;
-        $this->sessionKey = $sessionKey;
-    }
+        protected RpApi $rpApi,
+        protected TransactionStore $store,
+        protected ?LoggerInterface $completionLogger = null,
+    ) {}
 
     /* -----------------------------------------------------------------
      | Public API
@@ -62,6 +51,9 @@ class BankIDService
         }
         if ($userNonVisibleData) {
             $request->setUserNonVisibleData($userNonVisibleData);
+        }
+        if ($requirement) {
+            $request->setRequirement($requirement);
         }
 
         return $this->startTransaction(fn () => $this->rpApi->sign($request), false);
@@ -145,14 +137,35 @@ class BankIDService
         $this->rpApi->setCertificatePaths($certPath, $certKeyPath);
     }
 
-    public function getSessionTransaction(): ?BankIDTransaction
+    public function getTransaction(): ?BankIDTransaction
     {
-        return $this->session->get($this->sessionKey);
+        return $this->store->get();
     }
 
+    public function setTransaction(?BankIDTransaction $transaction = null): void
+    {
+        $this->store->put($transaction);
+    }
+
+    /**
+     * Kept from v1; the transaction now lives in the configured TransactionStore.
+     */
+    public function getSessionTransaction(): ?BankIDTransaction
+    {
+        return $this->getTransaction();
+    }
+
+    /**
+     * Kept from v1; the transaction now lives in the configured TransactionStore.
+     */
     public function setSessionTransaction(?BankIDTransaction $transaction = null): void
     {
-        $this->session->put($this->sessionKey, $transaction);
+        $this->setTransaction($transaction);
+    }
+
+    public function getRpApi(): RpApi
+    {
+        return $this->rpApi;
     }
 
     /* -----------------------------------------------------------------
@@ -202,14 +215,13 @@ class BankIDService
             return false;
         }
 
-        try {
-            $this->rpApi->cancel(new CancelRequest($transaction->getOrderRef()));
-            $this->setSessionTransaction(null);
-
-            return true;
-        } catch (BadResponseException) {
+        if (! $this->rpApi->cancel(new CancelRequest($transaction->getOrderRef()))) {
             return false;
         }
+
+        $this->setSessionTransaction(null);
+
+        return true;
     }
 
     protected function shouldCallBankIDCollect(BankIDTransaction $transaction): bool
@@ -231,7 +243,7 @@ class BankIDService
         $transaction->setStatus(Status::fromString($collectResponse->getStatus()));
 
         if ($transaction->getStatus() === Status::COMPLETE) {
-            $this->logger->channel(self::LOG_CHANNEL_COMPLETIONS)->info(json_encode($collectResponse));
+            $this->completionLogger?->info(json_encode($collectResponse));
         }
 
         return $collectResponse;
@@ -258,9 +270,11 @@ class BankIDService
 
     protected function generateQrCode(BankIDTransaction $transaction): string
     {
-        $secondsElapsed = (int) $transaction->getStartTime()->diffInSeconds(Carbon::now());
-        $qrAuthCode = hash_hmac('sha256', $secondsElapsed, $transaction->getQrStartSecret());
-
-        return "bankid.{$transaction->getQrStartToken()}.{$secondsElapsed}.{$qrAuthCode}";
+        return AnimatedQrCode::forStartTime(
+            $transaction->getQrStartToken(),
+            $transaction->getQrStartSecret(),
+            $transaction->getStartTime(),
+            Carbon::now(),
+        );
     }
 }

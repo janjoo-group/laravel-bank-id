@@ -4,7 +4,7 @@ A package for integrating Swedish BankID in your Laravel applications.
 
 The source code is based on the [sample application provided by BankID](https://github.com/BankID/SampleCode) which is written in Java using Spring.
 
-**This package has not been tested on < Laravel 8.**
+Version 2 supports Laravel 11, 12 and 13 on PHP 8.2 or later.
 
 ## Getting started
 
@@ -131,3 +131,40 @@ Example usage:
 
 You can see it in action here: 
 [https://app.pejly.com/login](https://app.pejly.com/login)
+
+## Stateless client
+
+`BankIdClient` talks to the RP API without keeping any state, so one application can use several relying-party certificates (for example one per customer). It throws instead of returning `null`:
+
+```php
+use Jgroup\BankID\Client\AnimatedQrCode;
+use Jgroup\BankID\Client\BankIdClient;
+use Jgroup\BankID\Client\Exceptions\BankIdRequestException;
+use Jgroup\BankID\Client\Exceptions\BankIdUnavailableException;
+use Jgroup\BankID\RpApi\Models\AuthRequest;
+
+$client = BankIdClient::fromConfig('prod', '/path/to/customer/cert.pem', '/path/to/customer/key.pem');
+
+try {
+    $transaction = $client->auth(new AuthRequest($request->ip()));
+} catch (BankIdRequestException $exception) {
+    // BankID rejected the request: $exception->errorCode is e.g. "alreadyInProgress"
+} catch (BankIdUnavailableException $exception) {
+    // BankID is unreachable or under maintenance; try again later
+}
+
+// Keep orderRef, qrStartToken, qrStartSecret and the start time wherever suits you, then:
+$qrData = AnimatedQrCode::forStartTime($transaction->getQrStartToken(), $transaction->getQrStartSecret(), $startedAt);
+$status = $client->collect($transaction->getOrderRef());
+```
+
+`BankIDService` and the `BankID` facade work as in version 1 and use this client underneath.
+
+## Upgrading from 1.x
+
+- Requires PHP 8.2+ and Laravel 11, 12 or 13. HTTP calls go through Laravel's HTTP client, so `Http::fake()` works in your tests.
+- `RpApi` is now built on `BankIdClient` and takes it in its constructor. Its methods still return `null` (or `false` for `cancel`) on failure; `RpApi::getLastError()` now tells you why, including BankID's `errorCode`.
+- `BankIDService` takes a `TransactionStore` instead of the session. The default `SessionTransactionStore` keeps the transaction in the session as before; bind your own `TransactionStore` to keep it elsewhere. `getSessionTransaction()`/`setSessionTransaction()` still work.
+- Completed transactions are still logged to the `bankid-completions` channel by default. Set `BANKID_LOG_COMPLETIONS=false` to turn this off; the log contains personal data.
+- Fixed: `sign()` ignored the `$requirement` argument.
+

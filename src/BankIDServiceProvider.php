@@ -2,13 +2,13 @@
 
 namespace Jgroup\BankID;
 
-use GuzzleHttp\Client as HttpClient;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\ServiceProvider;
-use Illuminate\Support\Str;
+use Jgroup\BankID\Client\BankIdClient;
 use Jgroup\BankID\RpApi\RpApi;
 use Jgroup\BankID\Service\BankIDService;
-use JsonMapper;
+use Jgroup\BankID\Service\SessionTransactionStore;
+use Jgroup\BankID\Service\TransactionStore;
 
 class BankIDServiceProvider extends ServiceProvider
 {
@@ -43,40 +43,23 @@ class BankIDServiceProvider extends ServiceProvider
 
     protected function setupBindings(): void
     {
-        $this->app->bind(RpApi::class, function (Application $app, array $httpClientOptions = []) {
-            $envConfig = config('bankid.environments.'.config('bankid.use_environment'), []);
-            $baseUrl = $envConfig['url'] ?? '';
-            $caCert = $envConfig['ca_cert_path'] ?? null;
-            $cert = $envConfig['cert_path'] ?? null;
-            $certKey = $envConfig['cert_key_path'] ?? null;
+        $this->app->bind(BankIdClient::class, fn (): BankIdClient => BankIdClient::fromConfig());
 
-            $baseOptions = [
-                'base_uri' => Str::finish($baseUrl, '/'),
-                'http_errors' => true,
-                'headers' => ['Content-Type' => 'application/json'],
-                'verify' => $caCert,
-            ];
+        $this->app->bind(RpApi::class, fn (Application $app): RpApi => new RpApi($app->make(BankIdClient::class)));
 
-            if ($cert && $certKey) {
-                $baseOptions['cert'] = $cert;
-                $baseOptions['ssl_key'] = $certKey;
-            }
+        $this->app->bind(TransactionStore::class, fn (Application $app): TransactionStore => new SessionTransactionStore(
+            $app->make('session.store'),
+            config('bankid.transaction_session_key', 'bankid_transaction'),
+        ));
 
-            $baseOptions = array_merge($baseOptions, $httpClientOptions);
+        $this->app->bind(BankIDService::class, fn (Application $app): BankIDService => new BankIDService(
+            $app->make(RpApi::class),
+            $app->make(TransactionStore::class),
+            config('bankid.log_completions', true)
+                ? $app->make('log')->channel(BankIDService::LOG_CHANNEL_COMPLETIONS)
+                : null,
+        ));
 
-            return new RpApi(
-                new HttpClient($baseOptions),
-                new JsonMapper
-            );
-        });
-
-        $this->app->bind('bankid', function (Application $app) {
-            return new BankIDService(
-                $app->make(RpApi::class),
-                $app->make('session.store'),
-                $app->make('log'),
-                config('bankid.transaction_session_key')
-            );
-        });
+        $this->app->bind('bankid', fn (Application $app): BankIDService => $app->make(BankIDService::class));
     }
 }

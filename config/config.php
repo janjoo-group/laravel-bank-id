@@ -37,6 +37,20 @@ return [
     ],
 
     /**
+     * Timeouts for calls to the BankID RP API, in seconds.
+     */
+    'timeout' => (int) env('BANKID_TIMEOUT', 10),
+
+    'connect_timeout' => (int) env('BANKID_CONNECT_TIMEOUT', 5),
+
+    /**
+     * Write completed transactions to the "bankid-completions" log channel. The completion data
+     * contains personal data (name, personal number, signature); BankID recommends that relying
+     * parties keep it for audit, but applications with stricter rules can turn it off.
+     */
+    'log_completions' => (bool) env('BANKID_LOG_COMPLETIONS', true),
+
+    /**
      * Logging configuration for completed BankID transactions.
      * RP should keep the completion data for future references/compliance/audit.
      */

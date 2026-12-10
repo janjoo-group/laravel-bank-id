@@ -100,34 +100,17 @@ class RpApiTest extends TestCase
         $this->rpApi->auth(new AuthRequest(self::CLIENT_IP));
     }
 
-    public function test_it_passes_cert_paths_to_guzzle()
+    public function test_it_uses_the_certificate_paths_that_were_set()
     {
-        // create temporary valid PEM files (even empty cert/key works for testing)
-        $certFile = tempnam(sys_get_temp_dir(), 'cert').'.pem';
-        $keyFile = tempnam(sys_get_temp_dir(), 'key').'.pem';
+        $certFile = tempnam(sys_get_temp_dir(), 'cert');
+        $keyFile = tempnam(sys_get_temp_dir(), 'key');
 
-        // minimal valid PEM content
-        file_put_contents($certFile, "-----BEGIN CERTIFICATE-----\nMIIB...fake...\n-----END CERTIFICATE-----");
-        file_put_contents($keyFile, "-----BEGIN PRIVATE KEY-----\nMIIE...fake...\n-----END PRIVATE KEY-----");
-
-        $container = [];
-        $history = \GuzzleHttp\Middleware::history($container);
-        $handlerStack = \GuzzleHttp\HandlerStack::create();
-        $handlerStack->push($history);
-
-        $this->rpApi = $this->app->make(RpApi::class, ['handler' => $handlerStack]);
         $this->rpApi->setCertificatePaths($certFile, $keyFile);
 
-        try {
-            $this->rpApi->auth(new AuthRequest(self::CLIENT_IP));
-        } catch (\Exception $e) {
-            // ignore exceptions from the BankID test server
-        }
+        $this->assertSame(['cert' => $certFile, 'ssl_key' => $keyFile], $this->rpApi->getAdditionalGuzzleOptions());
+        $this->assertSame(['cert' => $certFile, 'ssl_key' => $keyFile], $this->rpApi->getClient()->certificatePaths());
 
-        $this->assertNotEmpty($container, 'Guzzle request was sent');
-
-        $options = $container[0]['options'] ?? [];
-        $this->assertEquals($certFile, $options['cert'] ?? null);
-        $this->assertEquals($keyFile, $options['ssl_key'] ?? null);
+        unlink($certFile);
+        unlink($keyFile);
     }
 }

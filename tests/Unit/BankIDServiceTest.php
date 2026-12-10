@@ -5,12 +5,16 @@ namespace Jgroup\BankID\Tests;
 use Carbon\Carbon;
 use Jgroup\BankID\RpApi\Models\CollectResponse;
 use Jgroup\BankID\RpApi\Models\CompletionData;
+use Jgroup\BankID\RpApi\Models\SignRequest;
 use Jgroup\BankID\RpAPi\Models\StartTransactionResponse;
 use Jgroup\BankID\RpApi\Models\UserData;
 use Jgroup\BankID\RpApi\RpApi;
 use Jgroup\BankID\Service\BankIDService;
 use Jgroup\BankID\Service\Models\BankIDTransaction;
 use Jgroup\BankID\Service\Models\Status;
+use Jgroup\BankID\Service\SessionTransactionStore;
+use Jgroup\BankID\Service\TransactionStore;
+use Psr\Log\LoggerInterface;
 
 class BankIDServiceTest extends TestCase
 {
@@ -318,5 +322,89 @@ class BankIDServiceTest extends TestCase
         $this->assertEquals('Test Name', $collectResult->getCompletionResult()->getName());
         $this->assertEquals('123456789012', $collectResult->getCompletionResult()->getPersonalNumber());
         $this->assertNull($collectResult->getCompletionResult()->getSignedText());
+    }
+
+    public function test_sign_sends_the_requirement()
+    {
+        $startTransactionResponse = new StartTransactionResponse;
+        $startTransactionResponse->setAutoStartToken('autoStart');
+        $startTransactionResponse->setOrderRef('orderRef');
+
+        $this->rpApiMock->shouldReceive('sign')
+            ->once()
+            ->withArgs(fn (SignRequest $request): bool => $request->getRequirement() === ['personalNumber' => '190000000000'])
+            ->andReturn($startTransactionResponse);
+
+        $this->service->sign(self::CLIENT_IP, 'Sign this data', requirement: ['personalNumber' => '190000000000']);
+    }
+
+    public function test_completed_transactions_are_not_logged_when_logging_is_disabled()
+    {
+        config(['bankid.log_completions' => false]);
+        $service = $this->app->make(BankIDService::class);
+        $this->rpApiMock->shouldReceive('collect')->andReturn($this->completedCollectResponse());
+        $service->setTransaction(new BankIDTransaction('orderInfo123', 'qrToken', 'qrSecret', 'autoStartToken'));
+
+        $service->collect();
+
+        $this->assertNull((fn () => $this->completionLogger)->call($service));
+    }
+
+    public function test_completed_transactions_are_logged_by_default()
+    {
+        $logger = \Mockery::spy(LoggerInterface::class);
+        $service = new BankIDService($this->rpApiMock, new SessionTransactionStore($this->app['session.store']), $logger);
+        $this->rpApiMock->shouldReceive('collect')->andReturn($this->completedCollectResponse());
+        $service->setTransaction(new BankIDTransaction('orderInfo123', 'qrToken', 'qrSecret', 'autoStartToken'));
+
+        $service->collect();
+
+        $logger->shouldHaveReceived('info')->once();
+    }
+
+    public function test_transactions_can_be_kept_in_a_custom_store()
+    {
+        $store = new class implements TransactionStore
+        {
+            public ?BankIDTransaction $transaction = null;
+
+            public function get(): ?BankIDTransaction
+            {
+                return $this->transaction;
+            }
+
+            public function put(?BankIDTransaction $transaction): void
+            {
+                $this->transaction = $transaction;
+            }
+        };
+        $this->app->instance(TransactionStore::class, $store);
+        $startTransactionResponse = new StartTransactionResponse;
+        $startTransactionResponse->setAutoStartToken('autoStart');
+        $startTransactionResponse->setOrderRef('orderRef');
+        $this->rpApiMock->shouldReceive('auth')->once()->andReturn($startTransactionResponse);
+
+        $this->app->make(BankIDService::class)->auth(self::CLIENT_IP);
+
+        $this->assertSame('orderRef', $store->transaction?->getOrderRef());
+        $this->assertNull($this->app['session.store']->get('bankid_transaction'));
+    }
+
+    private function completedCollectResponse(): CollectResponse
+    {
+        $userData = new UserData;
+        $userData->setName('Test Name');
+        $userData->setPersonalNumber('123456789012');
+        $completionData = new CompletionData;
+        $completionData->setUser($userData);
+        $completionData->setSignature($this->signature);
+        $completionData->setOcspResponse($this->ocspResponse);
+
+        $collectResponse = new CollectResponse;
+        $collectResponse->setOrderRef('orderInfo123');
+        $collectResponse->setStatus(Status::COMPLETE);
+        $collectResponse->setCompletionData($completionData);
+
+        return $collectResponse;
     }
 }

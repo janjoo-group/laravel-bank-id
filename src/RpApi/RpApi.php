@@ -2,143 +2,93 @@
 
 namespace Jgroup\BankID\RpApi;
 
-use GuzzleHttp\ClientInterface;
-use GuzzleHttp\Exception\BadResponseException;
-use GuzzleHttp\Exception\ConnectException;
-use GuzzleHttp\Psr7\Response;
-use GuzzleHttp\RequestOptions;
-use Illuminate\Http\Response as HttpResponse;
+use Jgroup\BankID\Client\BankIdClient;
+use Jgroup\BankID\Client\Exceptions\BankIdException;
 use Jgroup\BankID\RpApi\Models\AuthRequest;
 use Jgroup\BankID\RpApi\Models\CancelRequest;
 use Jgroup\BankID\RpApi\Models\CollectRequest;
 use Jgroup\BankID\RpApi\Models\CollectResponse;
 use Jgroup\BankID\RpApi\Models\SignRequest;
 use Jgroup\BankID\RpApi\Models\StartTransactionResponse;
-use JsonMapper;
-use stdClass;
 
+/**
+ * The v1 API used by BankIDService: returns null (or false) when BankID fails, and keeps the
+ * failure in getLastError(). New code that needs error codes should use BankIdClient directly.
+ */
 class RpApi
 {
-    protected ClientInterface $httpClient;
+    protected ?BankIdException $lastError = null;
 
-    protected JsonMapper $mapper;
-
-    /**
-     * Extra Guzzle options applied per request
-     */
-    protected array $additionalGuzzleOptions = [];
-
-    public function __construct(ClientInterface $httpClient, JsonMapper $mapper)
-    {
-        $this->httpClient = $httpClient;
-        $this->mapper = $mapper;
-    }
-
-    /* -----------------------------------------------------------------
-     |  Public API
-     | -----------------------------------------------------------------
-     */
+    public function __construct(protected BankIdClient $client) {}
 
     public function auth(AuthRequest $request): ?StartTransactionResponse
     {
-        return $this->postAndMap(
-            'auth',
-            $request->toArray(),
-            StartTransactionResponse::class
-        );
+        return $this->attempt(fn (): StartTransactionResponse => $this->client->auth($request));
     }
 
     public function sign(SignRequest $request): ?StartTransactionResponse
     {
-        return $this->postAndMap(
-            'sign',
-            $request->toArray(),
-            StartTransactionResponse::class
-        );
+        return $this->attempt(fn (): StartTransactionResponse => $this->client->sign($request));
     }
 
     public function collect(CollectRequest $request): ?CollectResponse
     {
-        return $this->postAndMap(
-            'collect',
-            $request->toArray(),
-            CollectResponse::class
-        );
+        return $this->attempt(fn (): CollectResponse => $this->client->collect($request));
     }
 
     public function cancel(CancelRequest $request): bool
     {
-        try {
-            $response = $this->performRequest('cancel', $request->toArray());
-        } catch (BadResponseException|ConnectException) {
-            return false;
-        }
+        return $this->attempt(function () use ($request): bool {
+            $this->client->cancel($request);
 
-        return $response->getStatusCode() === HttpResponse::HTTP_OK;
+            return true;
+        }) ?? false;
     }
 
-    /* -----------------------------------------------------------------
-     |  Configuration
-     | -----------------------------------------------------------------
+    /**
+     * The error of the most recent failed call, with BankID's errorCode when there was one.
      */
+    public function getLastError(): ?BankIdException
+    {
+        return $this->lastError;
+    }
+
+    public function getClient(): BankIdClient
+    {
+        return $this->client;
+    }
 
     public function setCertificatePaths(string $certPath, string $certKeyPath): void
     {
-        if (! is_file($certPath)) {
-            throw new \InvalidArgumentException("SSL certificate not found: {$certPath}");
-        }
-
-        if (! is_file($certKeyPath)) {
-            throw new \InvalidArgumentException("SSL certificate key not found: {$certKeyPath}");
-        }
-
-        $this->additionalGuzzleOptions[RequestOptions::CERT] = $certPath;
-        $this->additionalGuzzleOptions[RequestOptions::SSL_KEY] = $certKeyPath;
+        $this->client = $this->client->withCertificate($certPath, $certKeyPath);
     }
 
+    /**
+     * Kept from v1: the certificate options sent with each request.
+     *
+     * @return array{cert?: string, ssl_key?: string}
+     */
     public function getAdditionalGuzzleOptions(): array
     {
-        return $this->additionalGuzzleOptions;
+        return array_filter($this->client->certificatePaths());
     }
 
-    /* -----------------------------------------------------------------
-     |  Internals
-     | -----------------------------------------------------------------
+    /**
+     * @template T
+     *
+     * @param  callable(): T  $call
+     * @return T|null
      */
+    protected function attempt(callable $call): mixed
+    {
+        $this->lastError = null;
 
-    protected function postAndMap(
-        string $endpoint,
-        array $payload,
-        string $responseClass
-    ): ?object {
         try {
-            $response = $this->performRequest($endpoint, $payload);
-        } catch (BadResponseException|ConnectException) {
+            return $call();
+        } catch (BankIdException $exception) {
+            $this->lastError = $exception;
+
             return null;
         }
-
-        return $this->mapper->map(
-            $this->unwrapResponse($response),
-            $responseClass
-        );
-    }
-
-    protected function performRequest(string $endpoint, array $payload): Response
-    {
-        return $this->httpClient->post($endpoint, [
-            RequestOptions::JSON => $payload,
-            ...$this->additionalGuzzleOptions,
-        ]);
-    }
-
-    protected function unwrapResponse(Response $response): stdClass
-    {
-        $decoded = json_decode($response->getBody()->getContents());
-
-        if (! $decoded instanceof stdClass) {
-            throw new \RuntimeException('Invalid JSON response from BankID API');
-        }
-
-        return $decoded;
     }
 }
