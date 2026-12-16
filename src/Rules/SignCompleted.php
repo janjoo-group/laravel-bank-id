@@ -2,43 +2,39 @@
 
 namespace Jgroup\BankID\Rules;
 
-use Illuminate\Contracts\Validation\Rule;
+use Closure;
+use Illuminate\Contracts\Validation\ValidationRule;
 use Jgroup\BankID\Facades\BankID;
-use Jgroup\BankID\Service\Models\Status;
-use Jgroup\BankID\Signature\DigitalSignature;
+use Jgroup\BankID\Signature\UnreadableSignatureException;
 
-class SignCompleted implements Rule
+/**
+ * The submitted transaction id is that of the user's own, completed signing of exactly this text.
+ *
+ * Laravel skips a rule like this one when the field is missing: put 'required' before it.
+ */
+class SignCompleted implements ValidationRule
 {
-    protected string $userVisibleData;
+    public function __construct(private readonly string $userVisibleData) {}
 
-    public function __construct(string $userVisibleData)
+    public function validate(string $attribute, mixed $value, Closure $fail): void
     {
-        $this->userVisibleData = $userVisibleData;
+        if (! $this->isSigned($value)) {
+            $fail('bankid::messages.not_signed')->translate();
+        }
     }
 
-    public function passes($attribute, $value)
+    private function isSigned(mixed $transactionId): bool
     {
-        $transaction = BankID::getSessionTransaction();
+        $transaction = BankID::transaction();
 
-        if (! $transaction || $transaction->getTransactionId() !== $value || $transaction->getIsAuthTransaction()) {
+        if ($transaction === null || $transaction->id !== $transactionId || ! $transaction->isSign()) {
             return false;
         }
 
-        $lastCollectResponse = $transaction->getLastCollectResponse();
-
-        if (! $lastCollectResponse || $lastCollectResponse->getStatus() !== Status::COMPLETE) {
+        try {
+            return $transaction->completionData()?->digitalSignature()->userVisibleData === $this->userVisibleData;
+        } catch (UnreadableSignatureException) {
             return false;
         }
-
-        $completionData = $lastCollectResponse->getCompletionData();
-
-        $digSig = new DigitalSignature(base64_decode($completionData->getSignature()));
-
-        return base64_decode($digSig->getUserVisibleData()) === $this->userVisibleData;
-    }
-
-    public function message()
-    {
-        return 'The BankID signature is not valid.';
     }
 }

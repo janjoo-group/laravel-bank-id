@@ -3,7 +3,6 @@
 namespace Jgroup\BankID\Service;
 
 use Illuminate\Contracts\Session\Session;
-use Jgroup\BankID\Service\Models\BankIDTransaction;
 
 class SessionTransactionStore implements TransactionStore
 {
@@ -12,15 +11,20 @@ class SessionTransactionStore implements TransactionStore
         private readonly string $key = 'bankid_transaction',
     ) {}
 
-    public function get(): ?BankIDTransaction
+    public function get(): ?Transaction
     {
         $transaction = $this->session->get($this->key);
 
-        return $transaction instanceof BankIDTransaction ? $transaction : null;
+        return is_array($transaction) ? Transaction::fromArray($transaction) : null;
     }
 
-    public function put(?BankIDTransaction $transaction): void
+    public function put(Transaction $transaction): void
     {
-        $this->session->put($this->key, $transaction);
+        $this->session->put($this->key, $transaction->toArray());
+    }
+
+    public function forget(): void
+    {
+        $this->session->forget($this->key);
     }
 }

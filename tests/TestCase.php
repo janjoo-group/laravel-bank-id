@@ -2,30 +2,28 @@
 
 namespace Jgroup\BankID\Tests;
 
-use Faker\Factory;
+use Illuminate\Foundation\Application;
+use Illuminate\Support\Facades\Http;
 use Jgroup\BankID\BankIDServiceProvider;
 use Orchestra\Testbench\TestCase as OrchestraTestCase;
 
-class TestCase extends OrchestraTestCase
+abstract class TestCase extends OrchestraTestCase
 {
-    protected $faker;
+    protected const BANKID = 'https://appapi2.test.bankid.com/rp/v6.0';
 
     protected function setUp(): void
     {
         parent::setUp();
 
-        $this->faker = Factory::create('sv_SE');
+        Http::preventStrayRequests();
     }
 
-    protected function getPackageProviders($app)
+    /**
+     * @param  Application  $app
+     * @return list<class-string>
+     */
+    protected function getPackageProviders($app): array
     {
-        return [
-            BankIDServiceProvider::class,
-        ];
-    }
-
-    protected function getEnvironmentSetUp($app)
-    {
-        //
+        return [BankIDServiceProvider::class];
     }
 }

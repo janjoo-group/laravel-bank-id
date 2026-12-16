@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main, '[0-9]+.x']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: PHP ${{ matrix.php }}, Laravel ${{ matrix.laravel }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3', '8.4']
+        laravel: ['12', '13']
+        include:
+          - { laravel: '12', testbench: '^10.0' }
+          - { laravel: '13', testbench: '^11.0' }
+        exclude:
+          - { laravel: '13', php: '8.2' }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - run: composer update --with "orchestra/testbench:${{ matrix.testbench }}" --prefer-dist --no-interaction --no-progress
+
+      # The excluded tests call BankID's own test environment, which must not decide our releases.
+      - run: vendor/bin/phpunit --exclude-group bankid-test-environment
+
+  quality:
+    name: Code style and static analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      - run: composer update --prefer-dist --no-interaction --no-progress
+
+      - run: composer lint
+
+      - run: composer analyse
+
+  # Every push that changes the package for its users becomes a release, once the checks above
+  # have passed. The commit messages decide the version: see .github/scripts/next-version.sh.
+  release:
+    name: Release
+    needs: [tests, quality]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tag and publish the next version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(.github/scripts/next-version.sh "$GITHUB_REF_NAME")
+
+          if [ -z "$version" ]; then
+            echo 'Nothing to release.'
+            exit 0
+          fi
+
+          # Only main is the latest release; 1.x is for applications that have not upgraded yet.
+          latest=$([ "$GITHUB_REF_NAME" = main ] && echo true || echo false)
+          gh release create "$version" --target "$GITHUB_SHA" --generate-notes --latest="$latest"

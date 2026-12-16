@@ -11,10 +11,18 @@
     ],
     "require": {
         "php": "^8.2",
-        "illuminate/contracts": "^11.0|^12.0|^13.0",
-        "illuminate/http": "^11.0|^12.0|^13.0",
-        "illuminate/support": "^11.0|^12.0|^13.0",
-        "netresearch/jsonmapper": "^4.2|^5.0"
+        "ext-libxml": "*",
+        "ext-simplexml": "*",
+        "illuminate/contracts": "^12.0|^13.0",
+        "illuminate/http": "^12.0|^13.0",
+        "illuminate/support": "^12.0|^13.0",
+        "nesbot/carbon": "^2.72|^3.0"
+    },
+    "require-dev": {
+        "larastan/larastan": "^3.0",
+        "laravel/pint": "^1.27",
+        "orchestra/testbench": "^10.0|^11.0",
+        "phpunit/phpunit": "^11.5|^12.0"
     },
     "autoload": {
         "psr-4": {
@@ -26,6 +34,11 @@
             "Jgroup\\BankID\\Tests\\": "tests"
         }
     },
+    "scripts": {
+        "test": "phpunit",
+        "analyse": "phpstan analyse --memory-limit=1G",
+        "lint": "pint --test"
+    },
     "extra": {
         "laravel": {
             "providers": [
@@ -35,10 +48,5 @@
                 "BankID": "Jgroup\\BankID\\Facades\\BankID"
             }
         }
-    },
-    "require-dev": {
-        "phpunit/phpunit": "^11.0|^12.0",
-        "orchestra/testbench": "^9.0|^10.0|^11.0",
-        "laravel/pint": "^1.27"
     }
 }

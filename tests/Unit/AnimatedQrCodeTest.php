@@ -1,10 +1,11 @@
 <?php
 
-namespace Jgroup\BankID\Tests;
+namespace Jgroup\BankID\Tests\Unit;
 
 use Illuminate\Support\Carbon;
 use Jgroup\BankID\Client\AnimatedQrCode;
 use PHPUnit\Framework\Attributes\TestWith;
+use PHPUnit\Framework\TestCase;
 
 class AnimatedQrCodeTest extends TestCase
 {
@@ -18,7 +19,7 @@ class AnimatedQrCodeTest extends TestCase
     #[TestWith([0, 'dc69358e712458a66a7525beef148ae8526b1c71610eff2c16cdffb4cdac9bf8'])]
     #[TestWith([1, '949d559bf23403952a94d103e67743126381eda00f0b3cbddbf7c96b1adcbce2'])]
     #[TestWith([2, 'a9e5ec59cb4eee4ef4117150abc58fad7a85439a6a96ccbecc3668b41795b3f3'])]
-    public function test_matches_bankids_documented_example(int $seconds, string $qrAuthCode)
+    public function test_matches_bankids_documented_example(int $seconds, string $qrAuthCode): void
     {
         $this->assertSame(
             'bankid.'.self::QR_START_TOKEN.".{$seconds}.{$qrAuthCode}",
@@ -26,7 +27,7 @@ class AnimatedQrCodeTest extends TestCase
         );
     }
 
-    public function test_counts_whole_seconds_since_the_start_time()
+    public function test_counts_whole_seconds_since_the_start_time(): void
     {
         $startedAt = Carbon::parse('2026-12-10 12:00:00');
 
