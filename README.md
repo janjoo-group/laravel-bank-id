@@ -137,7 +137,7 @@ A failed order (the user cancelled, or it expired) is an ordinary answer: `statu
 { "message": "BankID is not responding right now. Please try again later.", "error": "maintenance" }
 ```
 
-`<jgroup-bank-id>` (after v1.0.32) shows this with a "try again" button: in its own words for BankID's codes, and otherwise with the `message`. Your own routes can answer in the same way, for example when a user may not sign.
+`<jgroup-bank-id>` (from v1.1.0) shows this with a "try again" button: in its own words for BankID's codes, and otherwise with the `message`. Your own routes can answer in the same way, for example when a user may not sign.
 
 If BankID is briefly unavailable while an order is open, `collect()` goes on answering with the last known state: the user may be signing at that moment.
 

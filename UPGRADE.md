@@ -14,7 +14,7 @@ Version 2 needs PHP 8.2 and Laravel 12 or later. The routes and the JSON they re
 
 `BankID::cancel()` always answers 200, also when there was nothing to cancel (it used to be a 400).
 
-Use a version of `<jgroup-bank-id>` after v1.0.32: earlier ones work, but go back to the start button without telling the user what went wrong.
+Use `<jgroup-bank-id>` v1.1.0 or later: earlier ones work, but go back to the start button without telling the user what went wrong.
 
 ## The facade and BankIDService
 
