@@ -2,6 +2,8 @@
 
 namespace Jgroup\BankID\Tests;
 
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
 use Jgroup\BankID\RpApi\Models\AuthRequest;
 use Jgroup\BankID\RpApi\Models\CancelRequest;
 use Jgroup\BankID\RpApi\Models\CollectRequest;
@@ -27,6 +29,9 @@ class RpApiTest extends TestCase
         $this->rpApi = $this->app->make(RpApi::class);
     }
 
+    /**
+     * @group bankid-test-environment
+     */
     public function test_it_checks_that_the_bankid_rp_api_connection_works()
     {
         $this->assertNotNull(
@@ -34,6 +39,9 @@ class RpApiTest extends TestCase
         );
     }
 
+    /**
+     * @group bankid-test-environment
+     */
     public function test_it_makes_one_auth_cycle()
     {
         $startTransaction = $this->rpApi->auth(new AuthRequest(self::CLIENT_IP));
@@ -62,6 +70,9 @@ class RpApiTest extends TestCase
         $this->assertTrue($cancelResponse);
     }
 
+    /**
+     * @group bankid-test-environment
+     */
     public function test_it_makes_one_sign_cycle()
     {
         $startTransaction = $this->rpApi->sign(new SignRequest(self::CLIENT_IP, 'visible'));
@@ -100,6 +111,9 @@ class RpApiTest extends TestCase
         $this->rpApi->auth(new AuthRequest(self::CLIENT_IP));
     }
 
+    /**
+     * @group bankid-test-environment
+     */
     public function test_it_passes_cert_paths_to_guzzle()
     {
         // create temporary valid PEM files (even empty cert/key works for testing)
@@ -111,8 +125,8 @@ class RpApiTest extends TestCase
         file_put_contents($keyFile, "-----BEGIN PRIVATE KEY-----\nMIIE...fake...\n-----END PRIVATE KEY-----");
 
         $container = [];
-        $history = \GuzzleHttp\Middleware::history($container);
-        $handlerStack = \GuzzleHttp\HandlerStack::create();
+        $history = Middleware::history($container);
+        $handlerStack = HandlerStack::create();
         $handlerStack->push($history);
 
         $this->rpApi = $this->app->make(RpApi::class, ['handler' => $handlerStack]);
