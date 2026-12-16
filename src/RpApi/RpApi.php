@@ -28,6 +28,8 @@ class RpApi
      */
     protected array $additionalGuzzleOptions = [];
 
+    protected bool $temporarilyUnavailable = false;
+
     public function __construct(ClientInterface $httpClient, JsonMapper $mapper)
     {
         $this->httpClient = $httpClient;
@@ -77,6 +79,16 @@ class RpApi
         return $response->getStatusCode() === HttpResponse::HTTP_OK;
     }
 
+    /**
+     * Whether the latest auth, sign or collect call failed because BankID could not be reached
+     * or is under maintenance (HTTP 503). The order is then unaffected and the same call can be
+     * made again.
+     */
+    public function isTemporarilyUnavailable(): bool
+    {
+        return $this->temporarilyUnavailable;
+    }
+
     /* -----------------------------------------------------------------
      |  Configuration
      | -----------------------------------------------------------------
@@ -111,9 +123,14 @@ class RpApi
         array $payload,
         string $responseClass
     ): ?object {
+        $this->temporarilyUnavailable = false;
+
         try {
             $response = $this->performRequest($endpoint, $payload);
-        } catch (BadResponseException|ConnectException) {
+        } catch (BadResponseException|ConnectException $exception) {
+            $this->temporarilyUnavailable = $exception instanceof ConnectException
+                || $exception->getResponse()->getStatusCode() === HttpResponse::HTTP_SERVICE_UNAVAILABLE;
+
             return null;
         }
 

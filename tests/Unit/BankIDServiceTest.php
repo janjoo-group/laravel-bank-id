@@ -5,7 +5,7 @@ namespace Jgroup\BankID\Tests;
 use Carbon\Carbon;
 use Jgroup\BankID\RpApi\Models\CollectResponse;
 use Jgroup\BankID\RpApi\Models\CompletionData;
-use Jgroup\BankID\RpAPi\Models\StartTransactionResponse;
+use Jgroup\BankID\RpApi\Models\StartTransactionResponse;
 use Jgroup\BankID\RpApi\Models\UserData;
 use Jgroup\BankID\RpApi\RpApi;
 use Jgroup\BankID\Service\BankIDService;
@@ -172,6 +172,8 @@ class BankIDServiceTest extends TestCase
     {
         $this->rpApiMock->shouldReceive('collect')
             ->andReturn(null);
+        $this->rpApiMock->shouldReceive('isTemporarilyUnavailable')
+            ->andReturn(false);
 
         $transaction = new BankIDTransaction(
             'orderInfo123',

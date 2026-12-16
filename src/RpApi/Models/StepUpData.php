@@ -6,14 +6,14 @@ use Jgroup\BankID\Serializers\JsonSerializer;
 
 class StepUpData extends JsonSerializer
 {
-    public ?boolean $mrtd = null;
+    public ?bool $mrtd = null;
 
-    public function getMrtd(): ?boolean
+    public function getMrtd(): ?bool
     {
         return $this->mrtd;
     }
 
-    public function setMrtd(boolean $mrtd): void
+    public function setMrtd(bool $mrtd): void
     {
         $this->mrtd = $mrtd;
     }

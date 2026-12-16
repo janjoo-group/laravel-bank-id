@@ -8,6 +8,7 @@ use Illuminate\Contracts\Session\Session;
 use Jgroup\BankID\RpApi\Models\AuthRequest;
 use Jgroup\BankID\RpApi\Models\CancelRequest;
 use Jgroup\BankID\RpApi\Models\CollectRequest;
+use Jgroup\BankID\RpApi\Models\CollectResponse as RpApiCollectResponse;
 use Jgroup\BankID\RpApi\Models\SignRequest;
 use Jgroup\BankID\RpApi\RpApi;
 use Jgroup\BankID\Service\Models\BankIDTransaction;
@@ -23,6 +24,11 @@ use Psr\Log\LoggerInterface;
 class BankIDService
 {
     public const LOG_CHANNEL_COMPLETIONS = 'bankid-completions';
+
+    /**
+     * BankID forgets an order within five minutes, so there is nothing left to wait for after that.
+     */
+    protected const ORDER_LIFETIME_SECONDS = 300;
 
     protected RpApi $rpApi;
 
@@ -102,6 +108,10 @@ class BankIDService
         $collectResponse = $this->shouldCallBankIDCollect($transaction)
             ? $this->performCollect($transaction)
             : $transaction->getLastCollectResponse();
+
+        if (! $collectResponse && $this->shouldKeepWaiting($transaction)) {
+            $collectResponse = $this->pendingResponse($transaction);
+        }
 
         if (! $collectResponse) {
             $this->setSessionTransaction(null);
@@ -212,8 +222,40 @@ class BankIDService
         }
     }
 
+    /**
+     * BankID being briefly unavailable says nothing about the order: the user may be signing it
+     * right now, and the next collect can still return the result.
+     */
+    protected function shouldKeepWaiting(BankIDTransaction $transaction): bool
+    {
+        return $this->rpApi->isTemporarilyUnavailable()
+            && $transaction->getStartTime()->copy()->addSeconds(self::ORDER_LIFETIME_SECONDS)->isFuture();
+    }
+
+    /**
+     * What BankID last said about the order, or that it has not been opened yet.
+     */
+    protected function pendingResponse(BankIDTransaction $transaction): RpApiCollectResponse
+    {
+        if ($transaction->getLastCollectResponse()) {
+            return $transaction->getLastCollectResponse();
+        }
+
+        $response = new RpApiCollectResponse;
+        $response->setOrderRef($transaction->getOrderRef());
+        $response->setStatus(Status::PENDING);
+        $response->setHintCode('outstandingTransaction');
+
+        return $response;
+    }
+
     protected function shouldCallBankIDCollect(BankIDTransaction $transaction): bool
     {
+        // BankID returns the result of a finished order only once.
+        if ($transaction->getLastCollectResponse() && $transaction->getStatus() !== Status::PENDING) {
+            return false;
+        }
+
         $lastCollect = $transaction->getLastCollect();
 
         return ! $transaction->getLastCollectResponse() || ! $lastCollect || $lastCollect->diffInSeconds(Carbon::now()) > 1;
