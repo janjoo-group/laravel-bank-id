@@ -117,19 +117,27 @@ BankID::start(new SignRequest(
 ));
 ```
 
-`returnUrl` is where BankID sends the user back to after a same-device order. BankID recommends it over a `redirect` in the link that opens the app: it cannot be changed on the way, which protects against session fixation.
+`returnUrl` is where BankID sends the user back to after a same-device order. BankID recommends it over the `redirect` in the link that opens the app (which it then ignores), because it cannot be changed on the way. Give it a nonce that belongs to the user's session and check it when they return: that is what shows that the device that completed the order is the one that started it.
+
+With `<jgroup-bank-id>` it is optional. The component puts a `redirect` back to the page it is on in the link, adapted to browsers such as Chrome on iPhone, and carries on when the user returns.
 
 `AuthRequest` and `SignRequest` take all of BankID's [options](https://developers.bankid.com/api-references/auth--sign/auth). Phone and payment orders are not supported.
 
 ## When something goes wrong
 
-A failed order (the user cancelled, or it expired) is an ordinary answer: `status` is `failed` and `hintCode` says why. When an order cannot be started or collected an exception is thrown. Uncaught, it becomes a JSON response with a translated `message` for the user and an `error` code:
+A failed order (the user cancelled, or it expired) is an ordinary answer: `status` is `failed` and `hintCode` says why. When an order cannot be started or collected an exception is thrown. Let it through, and it becomes a JSON response with a translated `message` for the user and an `error` code:
 
 | Exception | When | Response |
 | --- | --- | --- |
 | `BankIdRequestException` | BankID rejected the request | 409 for `alreadyInProgress`, otherwise 502 |
 | `BankIdUnavailableException` | BankID could not be reached or failed | 503 |
 | `NoTransactionException` | There is no order to collect | 404 |
+
+```json
+{ "message": "BankID is not responding right now. Please try again later.", "error": "maintenance" }
+```
+
+`<jgroup-bank-id>` (after v1.0.32) shows this with a "try again" button: in its own words for BankID's codes, and otherwise with the `message`. Your own routes can answer in the same way, for example when a user may not sign.
 
 If BankID is briefly unavailable while an order is open, `collect()` goes on answering with the last known state: the user may be signing at that moment.
 

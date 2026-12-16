@@ -12,6 +12,10 @@ Version 2 needs PHP 8.2 and Laravel 12 or later. The routes and the JSON they re
 
 `auth()`, `sign()` and `collect()` used to return `null` when something failed. They now throw (see the readme) and never return `null`, so checks for it can go. A route that lets the exception through answers with a proper error instead of an empty 200.
 
+`BankID::cancel()` always answers 200, also when there was nothing to cancel (it used to be a 400).
+
+Use a version of `<jgroup-bank-id>` after v1.0.32: earlier ones work, but go back to the start button without telling the user what went wrong.
+
 ## The facade and BankIDService
 
 | 1.x | 2.0 |

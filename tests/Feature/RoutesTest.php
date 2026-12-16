@@ -63,13 +63,13 @@ class RoutesTest extends TestCase
         $this->postJson('/refuse')->assertOk()->assertJsonPath('error', 'unknown_user')->assertJsonPath('status', 'complete');
     }
 
-    public function test_cancel_says_whether_there_was_anything_to_cancel(): void
+    public function test_cancelling_twice_is_not_an_error(): void
     {
         BankID::fake();
         $this->postJson('/start');
 
         $this->postJson('/cancel')->assertOk();
-        $this->postJson('/cancel')->assertBadRequest();
+        $this->postJson('/cancel')->assertOk();
     }
 
     public function test_a_collect_without_an_order_is_not_found(): void
@@ -113,6 +113,16 @@ class RoutesTest extends TestCase
         Http::fake([self::BANKID.'/auth' => Http::response(['errorCode' => 'maintenance', 'details' => ''], 503)]);
 
         $this->postJson('/start')->assertServiceUnavailable()->assertJsonPath('error', 'maintenance');
+    }
+
+    public function test_bankid_being_unreachable_has_an_error_code_too(): void
+    {
+        Http::fake([self::BANKID.'/auth' => Http::failedConnection()]);
+
+        $this->postJson('/start')->assertServiceUnavailable()->assertExactJson([
+            'message' => 'BankID is not responding right now. Please try again later.',
+            'error' => 'unavailable',
+        ]);
     }
 
     private function spyOnLog(): MockInterface
