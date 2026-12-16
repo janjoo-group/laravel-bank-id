@@ -2,81 +2,50 @@
 
 namespace Jgroup\BankID;
 
-use GuzzleHttp\Client as HttpClient;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\ServiceProvider;
-use Illuminate\Support\Str;
-use Jgroup\BankID\RpApi\RpApi;
+use Jgroup\BankID\Client\BankIdClient;
 use Jgroup\BankID\Service\BankIDService;
-use JsonMapper;
+use Jgroup\BankID\Service\SessionTransactionStore;
+use Jgroup\BankID\Service\TransactionStore;
 
 class BankIDServiceProvider extends ServiceProvider
 {
-    public function boot(): void
-    {
-        if ($this->app->runningInConsole()) {
-            $this->publishes([
-                __DIR__.'/../config/config.php' => config_path('bankid.php'),
-            ], 'config');
-
-            $this->publishes([
-                __DIR__.'/../bankid_certificates' => base_path('bankid_certificates'),
-            ], 'config');
-        }
-    }
-
     public function register(): void
     {
-        $this->mergeConfigFrom(__DIR__.'/../config/config.php', 'bankid');
+        $this->mergeConfigFrom(__DIR__.'/../config/bankid.php', 'bankid');
 
-        $this->setupBindings();
-        $this->mergeLoggingChannels();
-    }
+        $this->app->bind(BankIdClient::class, fn (): BankIdClient => BankIdClient::fromConfig());
 
-    protected function mergeLoggingChannels(): void
-    {
-        $packageChannels = config('bankid.logging.channels', []);
-        $appChannels = config('logging.channels', []);
+        $this->app->bind(TransactionStore::class, fn (Application $app): TransactionStore => new SessionTransactionStore(
+            $app->make('session.store'),
+            config()->string('bankid.transaction_session_key', 'bankid_transaction'),
+        ));
 
-        config(['logging.channels' => array_merge($packageChannels, $appChannels)]);
-    }
+        $this->app->bind(BankIDService::class, function (Application $app): BankIDService {
+            $channel = config('bankid.completion_log_channel');
 
-    protected function setupBindings(): void
-    {
-        $this->app->bind(RpApi::class, function (Application $app, array $httpClientOptions = []) {
-            $envConfig = config('bankid.environments.'.config('bankid.use_environment'), []);
-            $baseUrl = $envConfig['url'] ?? '';
-            $caCert = $envConfig['ca_cert_path'] ?? null;
-            $cert = $envConfig['cert_path'] ?? null;
-            $certKey = $envConfig['cert_key_path'] ?? null;
-
-            $baseOptions = [
-                'base_uri' => Str::finish($baseUrl, '/'),
-                'http_errors' => true,
-                'headers' => ['Content-Type' => 'application/json'],
-                'verify' => $caCert,
-            ];
-
-            if ($cert && $certKey) {
-                $baseOptions['cert'] = $cert;
-                $baseOptions['ssl_key'] = $certKey;
-            }
-
-            $baseOptions = array_merge($baseOptions, $httpClientOptions);
-
-            return new RpApi(
-                new HttpClient($baseOptions),
-                new JsonMapper
-            );
-        });
-
-        $this->app->bind('bankid', function (Application $app) {
             return new BankIDService(
-                $app->make(RpApi::class),
-                $app->make('session.store'),
-                $app->make('log'),
-                config('bankid.transaction_session_key')
+                $app->make(BankIdClient::class),
+                $app->make(TransactionStore::class),
+                is_string($channel) ? $app->make('log')->channel($channel) : null,
             );
         });
+    }
+
+    public function boot(): void
+    {
+        $this->loadTranslationsFrom(__DIR__.'/../lang', 'bankid');
+
+        if ($this->app->runningInConsole()) {
+            $this->publishes([
+                __DIR__.'/../config/bankid.php' => config_path('bankid.php'),
+                __DIR__.'/../bankid_certificates' => base_path('bankid_certificates'),
+            ], 'bankid-config');
+
+            $this->publishes([
+                __DIR__.'/../lang' => $this->app->langPath('vendor/bankid'),
+            ], 'bankid-lang');
+        }
     }
 }

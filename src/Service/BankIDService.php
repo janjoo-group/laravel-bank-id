@@ -2,265 +2,175 @@
 
 namespace Jgroup\BankID\Service;
 
-use Carbon\Carbon;
-use GuzzleHttp\Exception\BadResponseException;
-use Illuminate\Contracts\Session\Session;
-use Jgroup\BankID\RpApi\Models\AuthRequest;
-use Jgroup\BankID\RpApi\Models\CancelRequest;
-use Jgroup\BankID\RpApi\Models\CollectRequest;
-use Jgroup\BankID\RpApi\Models\SignRequest;
-use Jgroup\BankID\RpApi\RpApi;
-use Jgroup\BankID\Service\Models\BankIDTransaction;
-use Jgroup\BankID\Service\Models\CollectResult;
-use Jgroup\BankID\Service\Models\CompletionResult;
-use Jgroup\BankID\Service\Models\Http\CancelResponse;
-use Jgroup\BankID\Service\Models\Http\CollectResponse;
-use Jgroup\BankID\Service\Models\Http\TransactionResponse;
-use Jgroup\BankID\Service\Models\Status;
-use Jgroup\BankID\Signature\DigitalSignature;
+use Jgroup\BankID\Client\BankIdClient;
+use Jgroup\BankID\Client\Exceptions\BankIdException;
+use Jgroup\BankID\Client\Exceptions\BankIdRequestException;
+use Jgroup\BankID\Client\Exceptions\BankIdUnavailableException;
+use Jgroup\BankID\Data\AuthRequest;
+use Jgroup\BankID\Data\OrderRequest;
+use Jgroup\BankID\Data\SignRequest;
+use Jgroup\BankID\Enums\TransactionType;
+use Jgroup\BankID\Enums\UserVisibleDataFormat;
+use Jgroup\BankID\Http\CancelResponse;
+use Jgroup\BankID\Http\CollectResponse;
+use Jgroup\BankID\Http\TransactionResponse;
 use Psr\Log\LoggerInterface;
 
+/**
+ * One user's BankID order, from start to result, with the transaction kept in their session. The
+ * responses can be returned as they are from a route, in the shape <jgroup-bank-id> expects.
+ *
+ * @phpstan-import-type Requirement from OrderRequest
+ */
 class BankIDService
 {
-    public const LOG_CHANNEL_COMPLETIONS = 'bankid-completions';
-
-    protected RpApi $rpApi;
-
-    protected Session $session;
-
-    protected LoggerInterface $logger;
-
-    protected string $sessionKey;
-
-    public function __construct(
-        RpApi $rpApi,
-        Session $session,
-        LoggerInterface $logger,
-        string $sessionKey = 'bankid_transaction'
-    ) {
-        $this->rpApi = $rpApi;
-        $this->session = $session;
-        $this->logger = $logger;
-        $this->sessionKey = $sessionKey;
-    }
-
-    /* -----------------------------------------------------------------
-     | Public API
-     | -----------------------------------------------------------------
+    /**
+     * @param  LoggerInterface|null  $completionLogger  receives completed orders, which contain
+     *                                                  personal data
      */
+    public function __construct(
+        private readonly BankIdClient $client,
+        private readonly TransactionStore $store,
+        private readonly ?LoggerInterface $completionLogger = null,
+    ) {}
 
-    public function sign(
-        string $endUserIp,
-        string $userVisibleData,
-        ?string $userVisibleDataFormat = null,
-        ?string $userNonVisibleData = null,
-        ?array $requirement = null
-    ): ?TransactionResponse {
-        $request = new SignRequest($endUserIp, $userVisibleData);
-        if ($userVisibleDataFormat) {
-            $request->setUserVisibleDataFormat($userVisibleDataFormat);
-        }
-        if ($userNonVisibleData) {
-            $request->setUserNonVisibleData($userNonVisibleData);
-        }
-
-        return $this->startTransaction(fn () => $this->rpApi->sign($request), false);
-    }
-
+    /**
+     * Identify the user. See start() for BankID's other options.
+     *
+     * @param  Requirement|null  $requirement
+     *
+     * @throws BankIdException
+     */
     public function auth(
         string $endUserIp,
         ?string $userVisibleData = null,
-        ?string $userVisibleDataFormat = null,
+        ?UserVisibleDataFormat $userVisibleDataFormat = null,
         ?string $userNonVisibleData = null,
-        ?array $requirement = null
-    ): ?TransactionResponse {
-        $request = new AuthRequest($endUserIp);
-        if ($userVisibleData) {
-            $request->setUserVisibleData($userVisibleData);
-            if ($userVisibleDataFormat) {
-                $request->setUserVisibleDataFormat($userVisibleDataFormat);
-            }
-        }
-        if ($userNonVisibleData) {
-            $request->setUserNonVisibleData($userNonVisibleData);
-        }
-        if ($requirement) {
-            $request->setRequirement($requirement);
-        }
-
-        return $this->startTransaction(fn () => $this->rpApi->auth($request), true);
+        ?array $requirement = null,
+        ?string $returnUrl = null,
+    ): TransactionResponse {
+        return $this->start(new AuthRequest($endUserIp, $userVisibleData, $userVisibleDataFormat, $userNonVisibleData, $requirement, $returnUrl));
     }
 
-    public function collect(): ?CollectResponse
-    {
-        $transaction = $this->getSessionTransaction();
-        if (! $transaction) {
-            return null;
-        }
-
-        // perform collect only if needed
-        $collectResponse = $this->shouldCallBankIDCollect($transaction)
-            ? $this->performCollect($transaction)
-            : $transaction->getLastCollectResponse();
-
-        if (! $collectResponse) {
-            $this->setSessionTransaction(null);
-
-            return null;
-        }
-
-        // build result DTO
-        $collectResult = new CollectResult(
-            $transaction,
-            $collectResponse->getStatus(),
-            $collectResponse->getHintCode()
-        );
-
-        // QR code if still pending
-        if ($collectResult->getStatus() === Status::PENDING && $collectResult->getHintCode() === 'outstandingTransaction') {
-            $collectResult->setQrCode($this->generateQrCode($transaction));
-        }
-
-        // attach completion result if done
-        if ($collectResult->getStatus() === Status::COMPLETE) {
-            $this->attachCompletionResult($collectResult, $collectResponse);
-        }
-
-        // persist updated transaction
-        $this->setSessionTransaction($collectResult->getTransaction());
-
-        return new CollectResponse(
-            $collectResult->getTransaction()->getTransactionId(),
-            $collectResult
-        );
-    }
-
-    public function cancel(): CancelResponse
-    {
-        return new CancelResponse($this->cancelOngoingTransaction());
-    }
-
-    public function setCertificatePaths(string $certPath, string $certKeyPath): void
-    {
-        $this->rpApi->setCertificatePaths($certPath, $certKeyPath);
-    }
-
-    public function getSessionTransaction(): ?BankIDTransaction
-    {
-        return $this->session->get($this->sessionKey);
-    }
-
-    public function setSessionTransaction(?BankIDTransaction $transaction = null): void
-    {
-        $this->session->put($this->sessionKey, $transaction);
-    }
-
-    /* -----------------------------------------------------------------
-     | Protected Helpers
-     | -----------------------------------------------------------------
+    /**
+     * Have the user sign a text. See start() for BankID's other options.
+     *
+     * @param  Requirement|null  $requirement
+     *
+     * @throws BankIdException
      */
-
-    protected function startTransaction(callable $starter, bool $isAuth): ?TransactionResponse
-    {
-        $this->cancelPendingTransaction();
-
-        $startTransaction = $starter();
-        if (! $startTransaction) {
-            $this->setSessionTransaction(null);
-
-            return null;
-        }
-
-        $transaction = new BankIDTransaction(
-            $startTransaction->getOrderRef(),
-            $startTransaction->getQrStartToken(),
-            $startTransaction->getQrStartSecret(),
-            $startTransaction->getAutoStartToken()
-        );
-        $transaction->setIsAuthTransaction($isAuth);
-
-        $this->setSessionTransaction($transaction);
-
-        return new TransactionResponse(
-            $transaction->getTransactionId(),
-            $transaction->getAutoStartToken()
-        );
+    public function sign(
+        string $endUserIp,
+        string $userVisibleData,
+        ?UserVisibleDataFormat $userVisibleDataFormat = null,
+        ?string $userNonVisibleData = null,
+        ?array $requirement = null,
+        ?string $returnUrl = null,
+    ): TransactionResponse {
+        return $this->start(new SignRequest($endUserIp, $userVisibleData, $userVisibleDataFormat, $userNonVisibleData, $requirement, $returnUrl));
     }
 
-    protected function cancelPendingTransaction(): void
+    /**
+     * Start an order, in place of the one the user may already have open here.
+     *
+     * @throws BankIdException
+     */
+    public function start(AuthRequest|SignRequest $request): TransactionResponse
     {
-        $transaction = $this->getSessionTransaction();
-        if ($transaction && $transaction->getStatus() === Status::PENDING) {
-            $this->cancelOngoingTransaction();
+        if ($this->transaction()?->status()->isFinished() === false) {
+            $this->cancel();
         }
+
+        $this->forget();
+
+        $transaction = $request instanceof SignRequest
+            ? Transaction::started(TransactionType::Sign, $this->client->sign($request))
+            : Transaction::started(TransactionType::Auth, $this->client->auth($request));
+
+        $this->store->put($transaction);
+
+        return new TransactionResponse($transaction);
     }
 
-    protected function cancelOngoingTransaction(): bool
+    /**
+     * The state of the order. A finished order stays available until forget() is called.
+     *
+     * While BankID is briefly unavailable this is the last known state: the user may be signing
+     * right now, and the result can still be collected afterwards.
+     *
+     * @throws BankIdException
+     * @throws NoTransactionException
+     */
+    public function collect(): CollectResponse
     {
-        $transaction = $this->getSessionTransaction();
-        if (! $transaction) {
-            return false;
+        $transaction = $this->transaction() ?? throw new NoTransactionException;
+
+        if (! $transaction->shouldBeCollected()) {
+            return new CollectResponse($transaction);
         }
 
         try {
-            $this->rpApi->cancel(new CancelRequest($transaction->getOrderRef()));
-            $this->setSessionTransaction(null);
+            $transaction = $transaction->withCollected($this->client->collect($transaction->order->orderRef));
+        } catch (BankIdRequestException $exception) {
+            $this->forget();
 
-            return true;
-        } catch (BadResponseException) {
-            return false;
-        }
-    }
-
-    protected function shouldCallBankIDCollect(BankIDTransaction $transaction): bool
-    {
-        $lastCollect = $transaction->getLastCollect();
-
-        return ! $transaction->getLastCollectResponse() || ! $lastCollect || $lastCollect->diffInSeconds(Carbon::now()) > 1;
-    }
-
-    protected function performCollect(BankIDTransaction $transaction)
-    {
-        $collectResponse = $this->rpApi->collect(new CollectRequest($transaction->getOrderRef()));
-        if (! $collectResponse) {
-            return null;
+            throw $exception;
+        } catch (BankIdUnavailableException $exception) {
+            return $exception->isTemporary() && ! $transaction->hasOutlivedItsOrder()
+                ? new CollectResponse($transaction)
+                : throw $exception;
         }
 
-        $transaction->setLastCollectResponse($collectResponse);
-        $transaction->setLastCollect(Carbon::now());
-        $transaction->setStatus(Status::fromString($collectResponse->getStatus()));
+        $this->store->put($transaction);
 
-        if ($transaction->getStatus() === Status::COMPLETE) {
-            $this->logger->channel(self::LOG_CHANNEL_COMPLETIONS)->info(json_encode($collectResponse));
+        if ($transaction->isComplete()) {
+            $this->completionLogger?->info('BankID order completed.', $transaction->collected?->toArray() ?? []);
         }
 
-        return $collectResponse;
+        return new CollectResponse($transaction);
     }
 
-    protected function attachCompletionResult(CollectResult $result, $collectResponse): void
+    /**
+     * Cancel the order. It is forgotten here even if BankID could not cancel it, so a result
+     * that still comes is never used.
+     */
+    public function cancel(): CancelResponse
     {
-        $completion = $collectResponse->getCompletionData();
-        $user = $completion->getUser();
+        $transaction = $this->transaction();
+        $this->forget();
 
-        $signatureXml = base64_decode($completion->getSignature());
-        $digSig = new DigitalSignature($signatureXml);
+        if ($transaction === null) {
+            return new CancelResponse(false);
+        }
 
-        $visibleData = $digSig->getUserVisibleData()
-            ? base64_decode($digSig->getUserVisibleData())
-            : null;
+        try {
+            $this->client->cancel($transaction->order->orderRef);
+        } catch (BankIdException) {
+            return new CancelResponse(false);
+        }
 
-        $result->setCompletionResult(new CompletionResult(
-            $user->getName(),
-            $user->getPersonalNumber(),
-            $visibleData
-        ));
+        return new CancelResponse(true);
     }
 
-    protected function generateQrCode(BankIDTransaction $transaction): string
+    public function transaction(): ?Transaction
     {
-        $secondsElapsed = (int) $transaction->getStartTime()->diffInSeconds(Carbon::now());
-        $qrAuthCode = hash_hmac('sha256', $secondsElapsed, $transaction->getQrStartSecret());
+        return $this->store->get();
+    }
 
-        return "bankid.{$transaction->getQrStartToken()}.{$secondsElapsed}.{$qrAuthCode}";
+    /**
+     * Forget the order, once its result has been used. The result contains personal data, and
+     * must not be usable twice.
+     */
+    public function forget(): void
+    {
+        $this->store->forget();
+    }
+
+    /**
+     * The same service with another relying party's certificate than the configured one.
+     */
+    public function withCertificate(string $certPath, string $certKeyPath): self
+    {
+        return new self($this->client->withCertificate($certPath, $certKeyPath), $this->store, $this->completionLogger);
     }
 }
